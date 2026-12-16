@@ -8,8 +8,6 @@ const calls = [];
 const state = {
   /** { tm, price } */
   cjl: null,
-  /** { times, hgtNet, szgtNet } */
-  north: null,
   /** [{ code, name, price, percent }] */
   index: null,
 };
@@ -17,7 +15,6 @@ const state = {
 function reset() {
   calls.length = 0;
   state.cjl = null;
-  state.north = null;
   state.index = null;
 }
 
@@ -28,10 +25,6 @@ module.exports = {
   fetchShareCjl(codes, deps) {
     calls.push({ name: 'fetchShareCjl', codes, deps });
     return Promise.resolve(state.cjl);
-  },
-  fetchNorthFundTrends() {
-    calls.push({ name: 'fetchNorthFundTrends' });
-    return Promise.resolve(state.north);
   },
   fetchIndexSpark() {
     calls.push({ name: 'fetchIndexSpark' });

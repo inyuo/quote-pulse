@@ -4,7 +4,7 @@
  * 1) ljgxPostAuth：需登录的接口只走服务端代发；未配置 / 失败一律 null，
  *    历史 deps.axios 注入路径不携带任何本地凭据。
  * 2) fetchShareCjl：price 归一化与失败降级。
- * 3) 免登录接口（北向资金 / 大盘指数）的解析纯函数与 axios 注入。
+ * 3) 免登录接口（大盘指数）的解析纯函数与 axios 注入。
  *
  * 全部用注入的假客户端，不依赖外网与本地会话存储。
  */
@@ -76,61 +76,6 @@ describe('量价分层 fetchShareCjl', () => {
       post: async (path, b) => { body = b; return { price: [] }; },
     });
     assert.deepStrictEqual(body, { codes: [] });
-  });
-});
-
-describe('北向资金解析 parseNorthFundTrends', () => {
-  it('三数组严格对齐，剔除未到样本的 - 占位', () => {
-    const out = ljgx.parseNorthFundTrends({
-      data: { s2n: ['9:30,5.10,6.20,11.30', '10:56,-,-,-', '11:00,1,2,3'] },
-    });
-    assert.deepStrictEqual(out.times, ['9:30', '11:00']);
-    assert.deepStrictEqual(out.hgtNet, [5.1, 1]);
-    assert.deepStrictEqual(out.szgtNet, [6.2, 2]);
-  });
-
-  it('s2n 缺失 / 非数组 / 全为占位 → null', () => {
-    assert.strictEqual(ljgx.parseNorthFundTrends(null), null);
-    assert.strictEqual(ljgx.parseNorthFundTrends({ data: { s2n: 'bad' } }), null);
-    assert.strictEqual(ljgx.parseNorthFundTrends({ data: { s2n: ['-,-,-,-'] } }), null);
-  });
-
-  it('fetchNorthFundTrends 注入 axios 成功 / HTTP 失败', async () => {
-    const ok = await ljgx.fetchNorthFundTrends({
-      axios: { get: async () => ({ status: 200, data: { data: { s2n: ['9:30,1,2,3'] } } }) },
-    });
-    assert.deepStrictEqual(ok.times, ['9:30']);
-    assert.strictEqual(
-      await ljgx.fetchNorthFundTrends({ axios: { get: async () => ({ status: 503 }) } }),
-      null
-    );
-  });
-
-  it('上游只返回全 0 占位 → 标记 unavailable，不再画无意义平线', () => {
-    const out = ljgx.parseNorthFundTrends({
-      data: { s2n: ['9:30,0.00,0.00,0.00', '9:31,0.00,0.00,0.00', '11:29,-,-,-'] },
-    });
-    assert.ok(out && out.unavailable === true, '全 0 应标记为不可用');
-    assert.deepStrictEqual(out.times, []);
-    assert.deepStrictEqual(out.hgtNet, []);
-    assert.deepStrictEqual(out.szgtNet, []);
-  });
-
-  it('fetchNorthFundTrends 全零载荷透传 unavailable', async () => {
-    const out = await ljgx.fetchNorthFundTrends({
-      axios: {
-        get: async () => ({ status: 200, data: { data: { s2n: ['9:30,0.00,0.00,0.00'] } } }),
-      },
-    });
-    assert.ok(out && out.unavailable === true);
-  });
-
-  it('存在非零样本时不得误判为不可用', () => {
-    const out = ljgx.parseNorthFundTrends({
-      data: { s2n: ['9:30,0.00,0.00,0.00', '10:00,1.2,0.8,2.0'] },
-    });
-    assert.ok(!out.unavailable);
-    assert.deepStrictEqual(out.times, ['9:30', '10:00']);
   });
 });
 

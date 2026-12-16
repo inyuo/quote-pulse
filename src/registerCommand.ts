@@ -925,15 +925,16 @@ export function registerViewEvent(
 
 /**
  * 量化面板命令注册：入口在 Settings 分栏的 viewsWelcome 链接。
- * 面板 4 个 tab：cjl 量价分层 / north 北向资金 / index 大盘指数 / collision 数据碰撞。
+ * 面板 3 个 tab：cjl 量价分层 / index 大盘指数 / collision 数据碰撞。
+ * 北向资金实时净流入已被交易所永久停止披露（2024-08-19），tab 已移除。
  * 需登录的数据由服务端代发，插件不再扫码登录。
  */
 export function registerQuant(context: ExtensionContext) {
   context.subscriptions.push(
     commands.registerCommand('quote-pulse.quantOpen', (target) => {
       const { quantPanel } = require('./webview/quantPanel');
-      const VALID_TABS = ['cjl', 'north', 'index', 'collision'];
-      const tab = target && VALID_TABS.indexOf(target.tab) !== -1 ? target.tab : 'north';
+      const VALID_TABS = ['cjl', 'index', 'collision'];
+      const tab = target && VALID_TABS.indexOf(target.tab) !== -1 ? target.tab : 'index';
       // code 可选：tab==='cjl' 时替代默认指数集合
       const code = target && typeof target.code === 'string' ? target.code : undefined;
       quantPanel(tab, code);

@@ -103,15 +103,12 @@ export async function fetchShareCjl(
   };
 }
 
-/** ---------- 免登录数据接口（北向资金分时 / 大盘指数）---------- */
+/** ---------- 免登录数据接口（大盘指数）---------- */
 
-/* 免登录接口不走 xxjwxc 登录态，直连东财 push2 与腾讯 proxy；东财 push2 有
- * IP 频率风控前科（见 emMoneyFlow.ts），浏览器 UA/Referer 与 15s 超时沿用其
- * 惯例。失败一律返回 null，绝不抛异常。 */
+/* 免登录接口不走 xxjwxc 登录态，直连腾讯 proxy；浏览器 UA/Referer 与 15s
+ * 超时沿用惯例。失败一律返回 null，绝不抛异常。
+ * 北向资金实时净流入已被交易所永久停止披露（2024-08-19），相关接口已移除。 */
 
-const EM_KAMT_URL =
-  'https://push2.eastmoney.com/api/qt/kamt.rtmin/get' +
-  '?fields1=f1,f2,f3,f4&fields2=f51,f52,f54,f56&ut=b2884a393a59ad64002292a3e90d46a5';
 const QQ_INDEX_URL = 'https://proxy.finance.qq.com/cgi/cgi-bin/market/hs/index?scenes=6';
 
 const FREE_TIMEOUT = 15000;
@@ -123,8 +120,7 @@ const FREE_HEADERS = {
 
 /**
  * 数字收敛：数字直取，数字字符串转数；空串/`-`/非数字返回 NaN。
- * 东财分时样本未到时刻用 `-` 占位、腾讯分时条目为 "0930 价格 量" 空格串，
- * 统一经此处过滤。
+ * 腾讯分时条目为 "0930 价格 量" 空格串，经此处过滤为非数字。
  */
 function strNumber(v: any): number {
   if (validNumber(v)) return v;
@@ -133,74 +129,6 @@ function strNumber(v: any): number {
     return isFinite(n) ? n : NaN;
   }
   return NaN;
-}
-
-/** 北向资金分时（kamt.rtmin s2n）归一化结果：三数组按下标对齐 */
-export interface NorthFundTrends {
-  times: string[];
-  hgtNet: number[];
-  szgtNet: number[];
-  /** 上游只返回全 0 占位时标记，UI 应显示专用空态而非画平线 */
-  unavailable?: boolean;
-}
-
-/**
- * 解析东财 kamt.rtmin 载荷（纯函数）。
- *
- * data.s2n 是『时间,沪股通净流入,深股通净流入,合计』字符串数组（fields2 顺序
- * f51,f52,f54,f56），如 "9:30,5.10,6.20,11.30"；未到样本为 "10:56,-,-,-"。
- * 归一化：`-`/空串/非数字样本整行剔除，保证三数组严格对齐；无任何有效样本
- * （s2n 缺失、非数组或全空）返回 null。
- */
-export function parseNorthFundTrends(payload: any): NorthFundTrends | null {
-  const s2n = payload && payload.data && payload.data.s2n;
-  if (!Array.isArray(s2n)) return null;
-
-  const times: string[] = [];
-  const hgtNet: number[] = [];
-  const szgtNet: number[] = [];
-  for (const row of s2n) {
-    const parts = String(row || '').split(',');
-    const hgt = strNumber(parts[1]);
-    const szgt = strNumber(parts[2]);
-    if (!isFinite(hgt) || !isFinite(szgt)) continue;
-    times.push(String(parts[0] || '').trim());
-    hgtNet.push(hgt);
-    szgtNet.push(szgt);
-  }
-  if (!times.length) return null;
-  // 上游已停止披露实时净流入：接口仍返回结构完整但全为 0 的占位样本。
-  // 全零时显式标记不可用，避免画成一条看似「没数据」的平线。
-  const hasValue = hgtNet.some((v) => v !== 0) || szgtNet.some((v) => v !== 0);
-  if (!hasValue) {
-    return { times: [], hgtNet: [], szgtNet: [], unavailable: true };
-  }
-  return { times, hgtNet, szgtNet };
-}
-
-/**
- * 北向资金分时净流入（免登录，东财 kamt.rtmin）。
- * deps.axios 仅供测试注入；网络/HTTP/响应不可解析失败 → null 不抛。
- */
-export async function fetchNorthFundTrends(
-  deps?: { axios?: typeof axios }
-): Promise<NorthFundTrends | null> {
-  const client = (deps && deps.axios) || axios;
-  try {
-    const res = await client.get(EM_KAMT_URL, {
-      headers: FREE_HEADERS,
-      timeout: FREE_TIMEOUT,
-      validateStatus: () => true,
-    });
-    if (!res || res.status >= 400) {
-      console.error('[LJGX] kamt.rtmin HTTP error', res && res.status);
-      return null;
-    }
-    return parseNorthFundTrends(res.data);
-  } catch (e) {
-    console.error('[LJGX] kamt.rtmin 请求失败', errMsg(e));
-    return null;
-  }
 }
 
 /** 大盘指数 spark 条目：分时价格序列 + 最新涨跌幅 */
