@@ -232,7 +232,31 @@ export async function getStrategyLq(
           : 'invalid_response';
       return { ok: false, reason, status };
     }
-    const payload = body.data;
+    let payload = body.data;
+    // 兼容服务端历史快照形态：payload.groups 曾整体存为 {groups, hyTags, tsTags}
+    if (
+      payload &&
+      typeof payload === 'object' &&
+      payload.groups &&
+      typeof payload.groups === 'object' &&
+      !Array.isArray(payload.groups)
+    ) {
+      const legacy = payload.groups as any;
+      payload = {
+        ...payload,
+        groups: Array.isArray(legacy.groups) ? legacy.groups : [],
+        hyTags: Array.isArray(payload.hyTags)
+          ? payload.hyTags
+          : Array.isArray(legacy.hyTags)
+            ? legacy.hyTags
+            : [],
+        tsTags: Array.isArray(payload.tsTags)
+          ? payload.tsTags
+          : Array.isArray(legacy.tsTags)
+            ? legacy.tsTags
+            : [],
+      };
+    }
     if (!payload || typeof payload !== 'object' || !Array.isArray(payload.groups)) {
       return { ok: false, reason: 'invalid_response', status };
     }

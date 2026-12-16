@@ -7,6 +7,7 @@ const {
   postLjgx,
   getPublic,
   getCollision,
+  getStrategyLq,
   maskApiKey,
   getApiKeyState,
   setApiKey,
@@ -216,5 +217,98 @@ describe('dataApiClient API Key 入口', () => {
     }
     assert.strictEqual(updates.length, 0);
     assert.strictEqual(config.apiKey, 'slt0413');
+  });
+});
+
+describe('dataApiClient.getStrategyLq 响应归一化', () => {
+  const config = { baseUrl: 'http://127.0.0.1:8800', apiKey: 'test-key' };
+  let originalLoad;
+  let originalGet;
+  let lastRequest;
+
+  before(() => {
+    originalLoad = Module._load;
+    originalGet = axios.get;
+    Module._load = function (request, parent, isMain) {
+      if (request === 'vscode') {
+        return {
+          workspace: {
+            getConfiguration: () => ({
+              get: (key) => (key === 'dataApiBaseUrl' ? config.baseUrl : config.apiKey),
+            }),
+          },
+        };
+      }
+      return originalLoad.call(this, request, parent, isMain);
+    };
+  });
+
+  after(() => {
+    Module._load = originalLoad;
+    axios.get = originalGet;
+  });
+
+  beforeEach(() => {
+    config.baseUrl = 'http://127.0.0.1:8800';
+    config.apiKey = 'test-key';
+    lastRequest = null;
+  });
+
+  it('正常 groups 数组 → 透传该策略全量分组', async () => {
+    axios.get = async (url, opts) => {
+      lastRequest = { url, opts };
+      return {
+        status: 200,
+        data: {
+          success: true,
+          data: {
+            groups: [{ title: '2026-12-15', rows: [{ code: 'sh601127', name: '赛力斯', percent: 1.2, note: '' }] }],
+            hyTags: [], tsTags: [],
+          },
+          dataDate: '2026-12-16', updatedAt: '2026-12-16T08:00:00+00:00', refreshHours: 4,
+        },
+      };
+    };
+    const out = await getStrategyLq('jzc', 5);
+    assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.data.groups.length, 1);
+    assert.strictEqual(out.data.groups[0].rows[0].code, 'sh601127');
+    assert.ok(lastRequest.url.endsWith('/api/v1/quant/lq'));
+    assert.deepStrictEqual(lastRequest.opts.params, { tag: 'jzc', days: 5 });
+    assert.strictEqual(lastRequest.opts.headers['X-API-Key'], 'test-key');
+  });
+
+  it('兼容历史快照：groups 为对象时解包为数组并带回标签', async () => {
+    axios.get = async () => ({
+      status: 200,
+      data: {
+        success: true,
+        data: {
+          groups: {
+            groups: [{ title: '2026-12-14', rows: [{ code: 'sh600000', name: '浦发银行', percent: 0.3, note: '' }] }],
+            hyTags: ['银行'],
+            tsTags: [{ doc: '净增持', url: 'https://example.com' }],
+          },
+        },
+      },
+    });
+    const out = await getStrategyLq('jzc', 5);
+    assert.strictEqual(out.ok, true);
+    assert.ok(Array.isArray(out.data.groups));
+    assert.strictEqual(out.data.groups[0].rows[0].code, 'sh600000');
+    assert.deepStrictEqual(out.data.hyTags, ['银行']);
+    assert.deepStrictEqual(out.data.tsTags, [{ doc: '净增持', url: 'https://example.com' }]);
+  });
+
+  it('success=false / 非数组 groups → 判别对应失败原因', async () => {
+    axios.get = async () => ({ status: 200, data: { success: false, data: null, error: 'no_data' } });
+    assert.deepStrictEqual(await getStrategyLq('jzc', 5), { ok: false, reason: 'no_data', status: 200 });
+    axios.get = async () => ({ status: 200, data: { success: true, data: { groups: 'bad' } } });
+    assert.deepStrictEqual(await getStrategyLq('jzc', 5), { ok: false, reason: 'invalid_response', status: 200 });
+  });
+
+  it('网络异常 → unreachable 不抛错', async () => {
+    axios.get = async () => { throw new Error('ECONNABORTED'); };
+    assert.deepStrictEqual(await getStrategyLq('jzc', 5), { ok: false, reason: 'unreachable' });
   });
 });

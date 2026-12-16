@@ -212,107 +212,23 @@ async function pushCollision(panel: any, days: number): Promise<void> {
   }
 }
 
-/**
- * 单策略全量：选中单一策略时拉该策略近 days 天全部股票（不做命中≥2 过滤），
- * 再与碰撞结果按 code 合并，补上共振标签/命中数；未共振的股票命中=1、标签=当前策略。
- * 结果推送 {type:'strategyRows'}，模板仅在仍选中该标签时展示。
- */
-async function pushStrategy(panel: any, label: string, days: number): Promise<void> {
-  const tagMeta = LQ_TAGS.find((t) => t.label === label);
-  if (!tagMeta) return;
-  const key = `${tagMeta.tag}:${days}`;
+/** 单策略全量请求兜底超时：无论网络/宿主异常，避免前端永久停在「全量数据加载中…」 */
+const STRATEGY_TIMEOUT_MS = 25000;
 
-  // 1) 取单策略全量（缓存 / 在途合并）
-  let data: any;
-  const hit = strategyCache.get(key);
-  if (hit && Date.now() - hit.time < COLLISION_TTL_MS) {
-    data = hit.data;
-  } else {
-    const flying = strategyInflight.get(key);
-    if (flying) {
-      data = await flying;
-    } else {
-      const task: Promise<any> = getStrategyLq(tagMeta.tag, days)
-        .then((result) => {
-          strategyInflight.delete(key);
-          if (!result || !result.ok || !result.data) {
-            return {
-              label,
-              days,
-              rows: [],
-              unavailable: true,
-              reason: (result && result.reason) || 'no_data',
-              dataDate: '',
-              stale: false,
-              updatedAt: '',
-            };
-          }
-          return { label, days, payload: result.data, unavailable: false, reason: '' };
-        })
-        .catch(() => {
-          strategyInflight.delete(key);
-          return {
-            label,
-            days,
-            rows: [],
-            unavailable: true,
-            reason: 'unreachable',
-            dataDate: '',
-            stale: false,
-            updatedAt: '',
-          };
-        });
-      strategyInflight.set(key, task);
-      data = await task;
-    }
-  }
+function strategyFailure(label: string, days: number, reason: string): any {
+  return {
+    label,
+    days,
+    rows: [],
+    unavailable: true,
+    reason,
+    dataDate: '',
+    stale: false,
+    updatedAt: '',
+  };
+}
 
-  // 2) 合并碰撞共振信息（缓存命中时 data 已是合并结果，跳过）
-  // 只读已加载的碰撞缓存，绝不发起新请求：共振标记是附加信息，不能阻塞单策略主数据回包，
-  // 否则碰撞请求慢/失败时前端会一直停在「全量数据加载中」。没缓存则退化为单标签命中1。
-  if (!data.unavailable && data.payload) {
-    const payload = data.payload;
-    const cached = collisionCache.get(days);
-    const collisionRows =
-      cached && cached.data && cached.data.ok && cached.data.data
-        ? cached.data.data.rows || []
-        : [];
-    const byCode = new Map<string, any>();
-    for (const r of collisionRows) {
-      if (r && typeof r.code === 'string') byCode.set(r.code, r);
-    }
-    const rows: any[] = [];
-    const groups = Array.isArray(payload.groups) ? payload.groups : [];
-    for (const g of groups) {
-      const date = g && typeof g.title === 'string' ? g.title : '';
-      for (const r of g && Array.isArray(g.rows) ? g.rows : []) {
-        if (!r || typeof r.code !== 'string') continue;
-        const cr = byCode.get(r.code);
-        rows.push({
-          code: r.code,
-          name: typeof r.name === 'string' ? r.name : '',
-          percent: typeof r.percent === 'number' ? r.percent : null,
-          note: typeof r.note === 'string' ? r.note : '',
-          date,
-          hits: cr && typeof cr.hits === 'number' ? cr.hits : 1,
-          tags: cr && Array.isArray(cr.tags) && cr.tags.length ? cr.tags.slice() : [label],
-        });
-      }
-    }
-    data = {
-      label,
-      days,
-      rows,
-      unavailable: false,
-      reason: '',
-      dataDate: payload.dataDate || '',
-      stale: !!payload.stale,
-      updatedAt: payload.updatedAt || '',
-      refreshHours: payload.refreshHours || 0,
-    };
-    strategyCache.set(key, { time: Date.now(), data });
-  }
-
+async function postStrategyRows(panel: any, data: any): Promise<void> {
   try {
     await panel.webview.postMessage({
       type: 'strategyRows',
@@ -320,6 +236,119 @@ async function pushStrategy(panel: any, label: string, days: number): Promise<vo
     });
   } catch (e) {
     console.error('[量化面板] 推送单策略全量失败', errMsg(e));
+  }
+}
+
+function withTimeoutFallback<T>(promise: Promise<T>, fallback: T, ms: number): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: T) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(fallback), ms);
+    promise.then(finish, () => finish(fallback));
+  });
+}
+
+/**
+ * 单策略全量：选中单一策略时拉该策略近 days 天全部股票（不做命中≥2 过滤），
+ * 再与碰撞结果按 code 合并，补上共振标签/命中数；未共振的股票命中=1、标签=当前策略。
+ * 结果推送 {type:'strategyRows'}，模板仅在仍选中该标签时展示。
+ */
+async function pushStrategy(panel: any, label: string, days: number): Promise<void> {
+  const tagMeta = LQ_TAGS.find((t) => t.label === label);
+  if (!tagMeta) {
+    await postStrategyRows(panel, strategyFailure(label, days, 'no_data'));
+    return;
+  }
+  try {
+    const key = `${tagMeta.tag}:${days}`;
+
+    // 1) 取单策略全量（缓存 / 在途合并）
+    let data: any;
+    const hit = strategyCache.get(key);
+    if (hit && Date.now() - hit.time < COLLISION_TTL_MS) {
+      data = hit.data;
+    } else {
+      const flying = strategyInflight.get(key);
+      if (flying) {
+        data = await flying;
+      } else {
+        const req = withTimeoutFallback(
+          getStrategyLq(tagMeta.tag, days),
+          { ok: false, reason: 'unreachable' },
+          STRATEGY_TIMEOUT_MS
+        );
+        const task: Promise<any> = req
+          .then((result: any) => {
+            strategyInflight.delete(key);
+            if (!result || !result.ok || !result.data) {
+              return strategyFailure(label, days, (result && result.reason) || 'no_data');
+            }
+            return { label, days, payload: result.data, unavailable: false, reason: '' };
+          })
+          .catch(() => {
+            strategyInflight.delete(key);
+            return strategyFailure(label, days, 'unreachable');
+          });
+        strategyInflight.set(key, task);
+        data = await task;
+      }
+    }
+
+    // 2) 合并碰撞共振信息（缓存命中时 data 已是合并结果，跳过）
+    // 只读已加载的碰撞缓存，绝不发起新请求：共振标记是附加信息，不能阻塞单策略主数据回包，
+    // 否则碰撞请求慢/失败时前端会一直停在「全量数据加载中」。没缓存则退化为单标签命中1。
+    if (!data.unavailable && data.payload) {
+      const payload = data.payload;
+      const cached = collisionCache.get(days);
+      const collisionRows =
+        cached && cached.data && cached.data.ok && cached.data.data
+          ? cached.data.data.rows || []
+          : [];
+      const byCode = new Map<string, any>();
+      for (const r of collisionRows) {
+        if (r && typeof r.code === 'string') byCode.set(r.code, r);
+      }
+      const rows: any[] = [];
+      const groups = Array.isArray(payload.groups) ? payload.groups : [];
+      for (const g of groups) {
+        const date = g && typeof g.title === 'string' ? g.title : '';
+        for (const r of g && Array.isArray(g.rows) ? g.rows : []) {
+          if (!r || typeof r.code !== 'string') continue;
+          const cr = byCode.get(r.code);
+          rows.push({
+            code: r.code,
+            name: typeof r.name === 'string' ? r.name : '',
+            percent: typeof r.percent === 'number' ? r.percent : null,
+            note: typeof r.note === 'string' ? r.note : '',
+            date,
+            hits: cr && typeof cr.hits === 'number' ? cr.hits : 1,
+            tags: cr && Array.isArray(cr.tags) && cr.tags.length ? cr.tags.slice() : [label],
+          });
+        }
+      }
+      data = {
+        label,
+        days,
+        rows,
+        unavailable: false,
+        reason: '',
+        dataDate: payload.dataDate || '',
+        stale: !!payload.stale,
+        updatedAt: payload.updatedAt || '',
+        refreshHours: payload.refreshHours || 0,
+      };
+      strategyCache.set(key, { time: Date.now(), data });
+    }
+
+    await postStrategyRows(panel, data);
+  } catch (e) {
+    console.error('[量化面板] 单策略全量处理失败', errMsg(e));
+    await postStrategyRows(panel, strategyFailure(label, days, 'invalid_response'));
   }
 }
 

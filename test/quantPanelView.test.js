@@ -850,4 +850,29 @@ describe('量化面板宿主 quantPanel.ts', () => {
       tick();
     });
   });
+  it('selectStrategyTag 服务端失败 → 回推 unavailable 空态而非卡在加载中', function () {
+    this.timeout(4000);
+    apiStub.state.strategy = { ok: false, reason: 'invalid_response' };
+    panel.fire({ command: 'refreshCollision' });
+    const beforeCount = allPushed().filter((m) => m.type === 'strategyRows').length;
+    panel.fire({ command: 'selectStrategyTag', label: '净增持', days: 10 });
+    return new Promise((resolve, reject) => {
+      const start = Date.now();
+      const tick = () => {
+        const msgs = allPushed().filter((m) => m.type === 'strategyRows');
+        if (msgs.length > beforeCount) {
+          const m = msgs[msgs.length - 1];
+          assert.strictEqual(m.data.label, '净增持');
+          assert.strictEqual(m.data.days, 10);
+          assert.strictEqual(m.data.unavailable, true);
+          assert.strictEqual(m.data.reason, 'invalid_response');
+          assert.deepStrictEqual(m.data.rows, []);
+          return resolve();
+        }
+        if (Date.now() - start > 1500) return reject(new Error('等待失败回推超时'));
+        setTimeout(tick, 10);
+      };
+      tick();
+    });
+  });
 });
