@@ -18,7 +18,7 @@ VS Code 扩展「行情脉冲 QuotePulse」，TypeScript + VS Code Extension API
 1. **禁止创建长期特性分支**。确需临时分支时，从 `dev` 切出、合并回 `dev` 后**立即删除**（本地与远程都删）。历史 `dependabot/*` 分支已于 2026-12-16 全部删除。
 2. **新功能一律先落在 `dev`**：`git checkout dev` → 开发 → `git push origin dev`。
 3. **`main` 仅在发布稳定版时更新**：确认 `dev` 稳定后，将 `dev` 合并（`git checkout main && git merge --ff-only dev`，或按需 `--no-ff` 保留合并记录）推送到 `origin/main`。是否合并、什么时候合并由用户决定，**不要擅自把 `dev` 合入 `main`**。
-4. **`main` 与 `dev` 的历史关系**：`dev` 包含 `main` 的全部内容，`main` 落后于 `dev`（2026-12-16 差距 17 个提交）。`main` 上的提交应始终是 `dev` 的祖先，反向不成立。
+4. **`main` 与 `dev` 的历史关系**：`main` 上的提交应始终是 `dev` 的祖先（`dev` 包含 `main` 全部内容）。2026-12-16 已将 `dev` 快进合并入 `main`，当时两者指向同一提交；之后新功能继续只提交 `dev`，待下次发布稳定版时再由用户决定是否合并。
 5. **不合并 `main` 回 `dev` 的冲突风险**：若 `main` 领先 `dev`（正常不会），先 `git checkout dev && git merge origin/main` 同步再开发。
 
 ## 常用命令
