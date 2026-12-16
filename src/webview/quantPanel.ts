@@ -1,24 +1,27 @@
 /**
- * 量化面板：3 个 canvas Tab（量价分层 / 北向资金 / 大盘指数）
+ * 量化面板：2 个 canvas Tab（量价分层 / 大盘指数）
  * + 1 个 DOM 表格 Tab（数据碰撞，来自服务端预计算快照）。
+ * 北向资金实时净流入已被交易所永久停止披露（2024-08-19），tab 已移除。
  *
  * 2026-11-11 起插件不再扫码登录：需登录的数据统一由 qp-data-service 代发，
  * 服务端未配置或不可用时直接显示空态，不再有任何本地直连兜底。
  *
- * 懒加载：init 只拉当前 tab 对应的数据（cjl → fetchShareCjl、north/index →
+ * 懒加载：init 只拉当前 tab 对应的数据（cjl → fetchShareCjl、index →
  * 免登录接口），其余字段推 null；Tab 切换消息推对应数据，refresh 重拉当前 tab。
  * 数据碰撞走独立的 {type:'collision'} 消息，服务端快照按 days 做 60s 缓存。
  *
  * 交互契约：
- * - 宿主 → 模板：{type:'init', data:{tab, cjl, north, index, collisionDays,
+ * - 宿主 → 模板：{type:'init', data:{tab, cjl, index, collisionDays,
  *   collisionDayMeta, collisionTags, updatedAt}}
  * - 宿主 → 模板：{type:'collision', data:{days, rows, available, total,
  *   unavailable, reason, httpStatus, dataDate, updatedAt, stale, refreshHours}}
+ * - 宿主 → 模板：{type:'strategyRows', data:{label, days, rows, unavailable,
+ *   reason, dataDate, updatedAt}} —— 选中单一策略时的全量股票（含共振标记）
  * - 宿主 → 模板：{type:'apiKeyState', data:{configured, masked, baseUrl, weak}}
  * - 宿主 → 模板：{type:'apiKeySaved', data:{ok, error}}
  * - 模板 → 宿主：ready / refresh / selectTab{tab} / requestCollision /
- *   selectCollisionDays{days} / refreshCollision / openStock{code} /
- *   setApiKey{key} / requestApiKeyState。
+ *   selectCollisionDays{days} / refreshCollision / selectStrategyTag{label,days} /
+ *   openStock{code} / setApiKey{key} / requestApiKeyState。
  *
  * 惯例沿用 stockFundFlow：attached Set 防复用面板重复挂监听、
  * 失败静默不抛错、console.error 只打 message。
@@ -26,30 +29,35 @@
 import { commands, ViewColumn } from 'vscode';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
 import { getTemplateFileContent } from '../shared/utils';
-import {
-  fetchIndexSpark,
-  fetchNorthFundTrends,
-  fetchShareCjl,
-} from '../shared/ljgxData';
+import { fetchIndexSpark, fetchShareCjl } from '../shared/ljgxData';
 import {
   DEFAULT_COLLISION_DAYS,
   LQ_COLLISION_DAYS,
   LQ_TAGS,
 } from '../shared/lqData';
-import { getApiKeyState, getCollision, setApiKey } from '../shared/dataApiClient';
+import {
+  getApiKeyState,
+  getCollision,
+  getStrategyLq,
+  setApiKey,
+} from '../shared/dataApiClient';
 
 const VIEW_TYPE = 'quote-pulse.quant';
 const TITLE = '量化面板';
 const TEMPLATE = 'quant.html';
 
-type QuantTab = 'cjl' | 'north' | 'index' | 'collision';
+type QuantTab = 'cjl' | 'index' | 'collision';
 
-const VALID_TABS: QuantTab[] = ['cjl', 'north', 'index', 'collision'];
+const VALID_TABS: QuantTab[] = ['cjl', 'index', 'collision'];
 
 /** 服务端碰撞快照缓存（60s）与同档在途请求合并 */
 const COLLISION_TTL_MS = 60 * 1000;
 const collisionCache = new Map<number, { time: number; data: any }>();
 const collisionInflight = new Map<number, Promise<any>>();
+
+/** 单策略全量快照缓存（key=tag:days）：选中单一策略时展示该策略全部股票 */
+const strategyCache = new Map<string, { time: number; data: any }>();
+const strategyInflight = new Map<string, Promise<any>>();
 
 /** 量价分层默认查询集合：上证指数 + 深证成指（分层累计分布） */
 const CJL_CODES = ['sh000001', 'sz399001'];
@@ -68,8 +76,8 @@ function errMsg(e: any): string {
  */
 const attached = new Set<string>();
 
-/** 当前展示 tab（复用面板时切换 tab 不重建窗口），默认北向资金 */
-let currentTab: QuantTab = 'north';
+/** 当前展示 tab（复用面板时切换 tab 不重建窗口），默认大盘指数 */
+let currentTab: QuantTab = 'index';
 
 /** 可选个股代码（命令带 code 参数时覆盖量价分层的默认查询集合） */
 let currentCode = '';
@@ -88,14 +96,11 @@ function cjlCodes(): string[] {
  */
 async function pushInit(panel: any, tab: QuantTab): Promise<void> {
   let cjl: any = null;
-  let north: any = null;
   let index: any = null;
 
   try {
     if (tab === 'cjl') {
       cjl = await fetchShareCjl(cjlCodes()).catch(() => null);
-    } else if (tab === 'north') {
-      north = await fetchNorthFundTrends().catch(() => null);
     } else if (tab === 'index') {
       index = await fetchIndexSpark().catch(() => null);
     }
@@ -109,7 +114,6 @@ async function pushInit(panel: any, tab: QuantTab): Promise<void> {
       data: {
         tab,
         cjl,
-        north,
         index,
         collisionDays: currentCollisionDays,
         collisionDayMeta: LQ_COLLISION_DAYS,
@@ -208,6 +212,117 @@ async function pushCollision(panel: any, days: number): Promise<void> {
   }
 }
 
+/**
+ * 单策略全量：选中单一策略时拉该策略近 days 天全部股票（不做命中≥2 过滤），
+ * 再与碰撞结果按 code 合并，补上共振标签/命中数；未共振的股票命中=1、标签=当前策略。
+ * 结果推送 {type:'strategyRows'}，模板仅在仍选中该标签时展示。
+ */
+async function pushStrategy(panel: any, label: string, days: number): Promise<void> {
+  const tagMeta = LQ_TAGS.find((t) => t.label === label);
+  if (!tagMeta) return;
+  const key = `${tagMeta.tag}:${days}`;
+
+  // 1) 取单策略全量（缓存 / 在途合并）
+  let data: any;
+  const hit = strategyCache.get(key);
+  if (hit && Date.now() - hit.time < COLLISION_TTL_MS) {
+    data = hit.data;
+  } else {
+    const flying = strategyInflight.get(key);
+    if (flying) {
+      data = await flying;
+    } else {
+      const task: Promise<any> = getStrategyLq(tagMeta.tag, days)
+        .then((result) => {
+          strategyInflight.delete(key);
+          if (!result || !result.ok || !result.data) {
+            return {
+              label,
+              days,
+              rows: [],
+              unavailable: true,
+              reason: (result && result.reason) || 'no_data',
+              dataDate: '',
+              stale: false,
+              updatedAt: '',
+            };
+          }
+          return { label, days, payload: result.data, unavailable: false, reason: '' };
+        })
+        .catch(() => {
+          strategyInflight.delete(key);
+          return {
+            label,
+            days,
+            rows: [],
+            unavailable: true,
+            reason: 'unreachable',
+            dataDate: '',
+            stale: false,
+            updatedAt: '',
+          };
+        });
+      strategyInflight.set(key, task);
+      data = await task;
+    }
+  }
+
+  // 2) 合并碰撞共振信息（缓存命中时 data 已是合并结果，跳过）
+  // 只读已加载的碰撞缓存，绝不发起新请求：共振标记是附加信息，不能阻塞单策略主数据回包，
+  // 否则碰撞请求慢/失败时前端会一直停在「全量数据加载中」。没缓存则退化为单标签命中1。
+  if (!data.unavailable && data.payload) {
+    const payload = data.payload;
+    const cached = collisionCache.get(days);
+    const collisionRows =
+      cached && cached.data && cached.data.ok && cached.data.data
+        ? cached.data.data.rows || []
+        : [];
+    const byCode = new Map<string, any>();
+    for (const r of collisionRows) {
+      if (r && typeof r.code === 'string') byCode.set(r.code, r);
+    }
+    const rows: any[] = [];
+    const groups = Array.isArray(payload.groups) ? payload.groups : [];
+    for (const g of groups) {
+      const date = g && typeof g.title === 'string' ? g.title : '';
+      for (const r of g && Array.isArray(g.rows) ? g.rows : []) {
+        if (!r || typeof r.code !== 'string') continue;
+        const cr = byCode.get(r.code);
+        rows.push({
+          code: r.code,
+          name: typeof r.name === 'string' ? r.name : '',
+          percent: typeof r.percent === 'number' ? r.percent : null,
+          note: typeof r.note === 'string' ? r.note : '',
+          date,
+          hits: cr && typeof cr.hits === 'number' ? cr.hits : 1,
+          tags: cr && Array.isArray(cr.tags) && cr.tags.length ? cr.tags.slice() : [label],
+        });
+      }
+    }
+    data = {
+      label,
+      days,
+      rows,
+      unavailable: false,
+      reason: '',
+      dataDate: payload.dataDate || '',
+      stale: !!payload.stale,
+      updatedAt: payload.updatedAt || '',
+      refreshHours: payload.refreshHours || 0,
+    };
+    strategyCache.set(key, { time: Date.now(), data });
+  }
+
+  try {
+    await panel.webview.postMessage({
+      type: 'strategyRows',
+      data: Object.assign({}, data, { pushedAt: new Date().toISOString() }),
+    });
+  } catch (e) {
+    console.error('[量化面板] 推送单策略全量失败', errMsg(e));
+  }
+}
+
 /** 回显密钥状态（只含掩码，绝不下发明文） */
 async function pushApiKeyState(panel: any): Promise<void> {
   try {
@@ -221,6 +336,7 @@ async function pushApiKeyState(panel: any): Promise<void> {
 async function saveApiKey(panel: any, raw: unknown): Promise<void> {
   const result = await setApiKey(raw);
   collisionCache.clear();
+  strategyCache.clear();
   await pushApiKeyState(panel);
   try {
     await panel.webview.postMessage({
@@ -252,6 +368,7 @@ function handleMessage(panel: any, message: any): void {
     case 'refresh':
       if (currentTab === 'collision') {
         collisionCache.delete(currentCollisionDays);
+        strategyCache.clear();
         void pushCollision(panel, currentCollisionDays);
       } else {
         void pushInit(panel, currentTab);
@@ -279,8 +396,18 @@ function handleMessage(panel: any, message: any): void {
     }
     case 'refreshCollision':
       collisionCache.delete(currentCollisionDays);
+      strategyCache.clear();
       void pushCollision(panel, currentCollisionDays);
       break;
+    // 选中单一策略：拉该策略全量股票（含共振标记）；取消/多选时前端自行用碰撞结果渲染
+    case 'selectStrategyTag': {
+      const label = typeof message.label === 'string' ? message.label : '';
+      const days = Number(message.days);
+      if (label && LQ_COLLISION_DAYS.some((d) => d.num === days)) {
+        void pushStrategy(panel, label, days);
+      }
+      break;
+    }
     // 结果行「资金动态」→ 复用暗盘榜的个股命令
     case 'openStock': {
       const code = typeof message.code === 'string' ? message.code : '';
@@ -299,8 +426,7 @@ function handleMessage(panel: any, message: any): void {
 
 /**
  * 打开量化面板。
- * @param tab 初始 tab：cjl 量价分层 / north 北向资金（默认）/ index 大盘指数 /
- *   collision 数据碰撞
+ * @param tab 初始 tab：cjl 量价分层 / index 大盘指数（默认）/ collision 数据碰撞
  * @param code 可选个股代码（tab==='cjl' 时替代默认指数查询集合）
  */
 export function quantPanel(tab: QuantTab, code?: string): void {

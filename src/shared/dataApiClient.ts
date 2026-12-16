@@ -199,3 +199,56 @@ export async function getCollision(days: number, date?: string): Promise<Collisi
     return { ok: false, reason: 'unreachable' };
   }
 }
+
+/**
+ * 服务端单策略全量快照（用于「选中单一策略显示全部」）。
+ * 走 /api/v1/quant/lq，返回该策略近 days 天的全部股票（按交易日分组），
+ * 与碰撞结果不同：不做「命中>=2」过滤。
+ */
+export async function getStrategyLq(
+  tag: string,
+  days: number,
+  date?: string
+): Promise<CollisionResult> {
+  const { baseUrl, apiKey } = settings();
+  if (!baseUrl) return { ok: false, reason: 'unconfigured' };
+  try {
+    const res = await axios.get(`${baseUrl}/api/v1/quant/lq`, {
+      params: { tag, days, ...(date ? { date } : {}) },
+      headers: requestHeaders(apiKey),
+      timeout: TIMEOUT,
+      validateStatus: () => true,
+    });
+    if (!res) return { ok: false, reason: 'unreachable' };
+    const status = typeof res.status === 'number' ? res.status : 0;
+    if (status === 401 || status === 403) return { ok: false, reason: 'unauthorized', status };
+    if (status >= 400 || !res.data) return { ok: false, reason: 'unreachable', status };
+
+    const body = res.data;
+    if (body.success !== true) {
+      const reason: CollisionFailure =
+        body.error === 'no_data' || (body.data === null && !body.error)
+          ? 'no_data'
+          : 'invalid_response';
+      return { ok: false, reason, status };
+    }
+    const payload = body.data;
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.groups)) {
+      return { ok: false, reason: 'invalid_response', status };
+    }
+    return {
+      ok: true,
+      status,
+      data: {
+        ...payload,
+        dataDate: typeof body.dataDate === 'string' ? body.dataDate : '',
+        stale: !!body.stale,
+        updatedAt: typeof body.updatedAt === 'string' ? body.updatedAt : '',
+        refreshHours: typeof body.refreshHours === 'number' ? body.refreshHours : 0,
+      },
+    };
+  } catch (e) {
+    console.error('[数据服务] 单策略全量获取失败', errMsg(e));
+    return { ok: false, reason: 'unreachable' };
+  }
+}

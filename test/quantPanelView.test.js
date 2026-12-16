@@ -1,5 +1,5 @@
 /**
- * 量化面板（4 个 tab：量价分层 / 北向资金 / 大盘指数 / 数据碰撞）测试。
+ * 量化面板（3 个 tab：量价分层 / 大盘指数 / 数据碰撞）测试。
  *
  * 模板部分 —— 伪 DOM 执行 quant.html 内联 script（webview-dom）：
  * 1) canvas 三个 tab 的绘制、空态与布局重画；
@@ -51,7 +51,6 @@ function initPayload(tab, fields) {
     {
       tab,
       cjl: null,
-      north: null,
       index: null,
       collisionDays: 5,
       collisionDayMeta: LQ_COLLISION_DAYS,
@@ -87,13 +86,6 @@ function collisionData(fields) {
   );
 }
 
-function northData() {
-  return {
-    times: ['09:30', '10:00', '10:30', '11:00', '11:30', '13:30', '14:00', '15:00'],
-    hgtNet: [1.2, 2.5, 3.1, 2.8, 3.3, 3.6, 4.2, 5.1],
-    szgtNet: [0.8, 1.4, 1.0, 1.9, 2.2, 1.6, 2.4, 3.0],
-  };
-}
 
 function count(ctx, name) {
   return ctx.calls.filter((c) => c.name === name).length;
@@ -143,8 +135,8 @@ describe('扫码登录 / 掘金分栏 / 策略选股已彻底下线', () => {
     assert.ok(welcome.indexOf('个性定制') < welcome.indexOf('量化面板'), '量化面板应排在个性定制之后');
   });
 
-  it('量化面板命令默认打开 north tab', () => {
-    assert.ok(read('src/registerCommand.ts').includes("? target.tab : 'north'"));
+  it('量化面板命令默认打开 index tab', () => {
+    assert.ok(read('src/registerCommand.ts').includes("? target.tab : 'index'"));
   });
 
   it('dataApiBaseUrl 默认指向数据服务，API Key 仍需用户填写', () => {
@@ -189,29 +181,6 @@ describe('量化面板模板 quant.html', () => {
     setRect(640, 240);
     page.fire('resize', {});
     assert.ok(ctx.calls.length > before, `resize 后应重画，实际 ${before} → ${ctx.calls.length}`);
-  });
-
-  it('默认 tab north：高亮北向资金，4 个 tab 且不含策略选股', () => {
-    const page = loadTemplate('quant.html');
-    page.fire('message', {
-      data: { type: 'init', data: initPayload('north', { north: northData() }) },
-    });
-    assert.ok(page.el('tabNorth').className.includes('active'), 'north 应默认高亮');
-    assert.ok(!page.el('tabCjl').className.includes('active'));
-    assert.ok(!page.el('tabIndex').className.includes('active'));
-    assert.ok(!page.el('tabCollision').className.includes('active'));
-    assert.ok(!read('template/quant.html').includes('id="tabLq"'), '不应再有策略选股 tab');
-  });
-
-  it('north 数据 → canvas 折线与刻度绘制指令被调用', () => {
-    const page = loadTemplate('quant.html');
-    page.fire('message', {
-      data: { type: 'init', data: initPayload('north', { north: northData() }) },
-    });
-    const ctx = page.el('chart').getContext('2d');
-    assert.ok(count(ctx, 'lineTo') >= 8, '北向双折线应产生足够 lineTo');
-    assert.ok(count(ctx, 'fillText') >= 4, '图例与刻度应产生 fillText');
-    assert.strictEqual(page.el('chartWrap').style.display, 'block');
   });
 
   it('index 数据 → 大盘多指数折线绘制，图例出现指数名称', () => {
@@ -339,27 +308,73 @@ describe('量化面板模板 quant.html', () => {
     assert.ok(page.el('collisionTagBar').innerHTML.includes('data-filter-tag="超跌">超跌 2'));
   });
 
-  it('点击标签 chip → 只保留含该标签的行，摘要显示筛选后条数', () => {
+  it('点击单个标签 chip → 请求该策略全量并显示加载态', () => {
     const page = loadTemplate('quant.html');
     showCollision(page);
 
     page.el('collisionTagBar').listeners.click[0](attr('data-filter-tag', '超跌'));
-    const html = page.el('collisionBody').innerHTML;
-    assert.strictEqual((html.match(/data-code=/g) || []).length, 2, '「超跌」应命中 2 只');
-    assert.ok(!html.includes('比亚迪'), '不含该标签的行应被过滤');
-    assert.ok(page.el('collisionSummary').textContent.includes('筛选后 2 只'));
-    assert.ok(page.el('collisionFilterHint').textContent.includes('同时命中'));
+    // 单标签不再做本地 AND 筛选，而是请求宿主拉该策略全量
+    assert.ok(
+      page.posted.some((m) => m.command === 'selectStrategyTag' && m.label === '超跌' && m.days === 5),
+      '应请求超跌策略近5天全量'
+    );
+    assert.ok(page.el('collisionBody').innerHTML.includes('超跌 全量数据加载中'));
     assert.ok(page.el('collisionTagBar').innerHTML.includes('class="lq-chip active" data-filter-tag="超跌"'));
   });
 
-  it('点击表格内的标签 → 同样切换筛选；「全部」一键清空', () => {
+  it('单策略全量消息 → 显示全部股票（含共振标记），不做单标签过滤', () => {
+    const page = loadTemplate('quant.html');
+    showCollision(page);
+    page.el('collisionTagBar').listeners.click[0](attr('data-filter-tag', '超跌'));
+
+    page.fire('message', {
+      data: {
+        type: 'strategyRows',
+        data: {
+          label: '超跌',
+          days: 5,
+          rows: [
+            { code: 'sh601127', name: '赛力斯', hits: 4, tags: ['超跌', '趋势', '涨停', '风口'] },
+            { code: 'sz300750', name: '宁德时代', hits: 4, tags: ['超跌', '趋势', '涨停', '风口'] },
+            { code: 'sz000001', name: '平安银行', hits: 1, tags: ['超跌'] },
+          ],
+          dataDate: '2026-12-16',
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    });
+    const html = page.el('collisionBody').innerHTML;
+    assert.strictEqual((html.match(/data-code=/g) || []).length, 3, '应显示全量 3 只（含仅命中1只的）');
+    assert.ok(html.includes('平安银行'), '仅命中该策略的股票也应显示');
+    assert.ok(html.includes('超跌') && html.includes('涨停'), '共振行应保留完整标签');
+    assert.ok(page.el('collisionSummary').textContent.includes('全量 3 只（共振 2）'));
+    assert.ok(page.el('collisionFilterHint').textContent.includes('全量'));
+  });
+
+  it('strategyRows 竞态保护：标签/窗口不匹配时忽略', () => {
+    const page = loadTemplate('quant.html');
+    showCollision(page);
+    page.el('collisionTagBar').listeners.click[0](attr('data-filter-tag', '超跌'));
+    // 模拟另一标签的迟到响应：应被忽略，仍显示加载态
+    page.fire('message', {
+      data: { type: 'strategyRows', data: { label: '低位', days: 5, rows: [{ code: 'x', name: 'X', hits: 1, tags: ['低位'] }] } },
+    });
+    assert.ok(page.el('collisionBody').innerHTML.includes('加载中'), '不匹配的响应应被忽略');
+  });
+
+  it('点击表格内的单标签 → 进入全量模式；「全部」一键清空回到碰撞结果', () => {
     const page = loadTemplate('quant.html');
     showCollision(page);
 
+    // 表格内标签是单标签：同样进入全量模式而非本地筛选
     page.el('collisionBody').listeners.click[0](attr('data-filter-tag', '低位'));
-    assert.strictEqual((page.el('collisionBody').innerHTML.match(/data-code=/g) || []).length, 1);
-    assert.ok(page.el('collisionBody').innerHTML.includes('比亚迪'));
+    assert.ok(
+      page.posted.some((m) => m.command === 'selectStrategyTag' && m.label === '低位'),
+      '表格内单标签也应请求全量'
+    );
+    assert.ok(page.el('collisionBody').innerHTML.includes('加载中'));
 
+    // 「全部」清空后回到碰撞结果（3 行）
     page.el('collisionTagBar').listeners.click[0](attr('data-filter-all', '1'));
     assert.strictEqual((page.el('collisionBody').innerHTML.match(/data-code=/g) || []).length, 3);
   });
@@ -512,25 +527,6 @@ describe('量化面板模板 quant.html', () => {
     assert.ok(text.includes('已过期'), `过期快照应提示：${text}`);
   });
 
-  it('北向资金全零占位 → 显示专用说明且可点击重试', () => {
-    const page = loadTemplate('quant.html');
-    page.fire('message', {
-      data: {
-        type: 'init',
-        data: initPayload('north', {
-          north: { times: [], hgtNet: [], szgtNet: [], unavailable: true },
-        }),
-      },
-    });
-    const empty = page.el('chartEmpty');
-    assert.ok(empty.innerHTML.includes('实时净流入'), `应显示专用说明，实际：${empty.innerHTML}`);
-    assert.ok(empty.innerHTML.includes('重试'), '应提示可重试');
-    assert.ok(empty.className.includes('retriable'), '应可点击重试');
-    assert.strictEqual(page.el('chartWrap').style.display, 'none');
-
-    page.el('chartEmpty').listeners.click[0]();
-    assert.ok(page.posted.some((m) => m.command === 'refresh'), '点击应触发重试');
-  });
 });
 
 describe('量化面板宿主 quantPanel.ts', () => {
@@ -573,7 +569,6 @@ describe('量化面板宿主 quantPanel.ts', () => {
     panelStub.reset();
     ljgxStub.reset();
     apiStub.reset();
-    ljgxStub.state.north = northData();
     ljgxStub.state.index = [
       { code: 'sh000001', name: '上证指数', price: [3600, 3610, 3595], percent: 0.35 },
       { code: 'sz399001', name: '深证成指', price: [11200, 11250, 11310], percent: 0.98 },
@@ -590,23 +585,21 @@ describe('量化面板宿主 quantPanel.ts', () => {
     };
 
     const host = require('../out/webview/quantPanel');
-    host.quantPanel('north');
+    host.quantPanel('index');
     panel = panelStub.created[0];
     assert.ok(panel, '宿主应创建面板');
     panel.fire({ command: 'ready' });
   });
 
-  it('init 懒加载：tab=north → 只发北向请求，cjl/index 字段为 null', function () {
+  it('init 懒加载：默认 tab=index → 只发大盘请求，cjl 字段为 null', function () {
     this.timeout(2000);
-    return waitInit((d) => d.tab === 'north', 'north').then((init) => {
-      assert.ok(init.data.north && init.data.north.times.length);
+    return waitInit((d) => d.tab === 'index', 'index').then((init) => {
+      assert.ok(init.data.index && init.data.index.length);
       assert.strictEqual(init.data.cjl, null);
-      assert.strictEqual(init.data.index, null);
       assert.strictEqual(init.data.collisionTags.length, 9);
       const names = ljgxStub.calls.map((c) => c.name);
-      assert.strictEqual(names[0], 'fetchNorthFundTrends');
+      assert.strictEqual(names[0], 'fetchIndexSpark');
       assert.strictEqual(names.indexOf('fetchShareCjl'), -1);
-      assert.strictEqual(names.indexOf('fetchIndexSpark'), -1);
     });
   });
 
@@ -651,7 +644,6 @@ describe('量化面板宿主 quantPanel.ts', () => {
       assert.deepStrictEqual(init.data.collisionDayMeta.map((d) => d.num), [3, 5, 10, 20, 60, 100]);
       assert.deepStrictEqual(init.data.collisionTags, LQ_TAGS.map((t) => t.label));
       assert.strictEqual(init.data.collisionDays, 5);
-      assert.strictEqual(init.data.north, null);
       assert.strictEqual(init.data.cjl, null);
     });
   });
@@ -770,6 +762,89 @@ describe('量化面板宿主 quantPanel.ts', () => {
         const now = allPushed().filter((m) => m.type === 'apiKeyState').length;
         if (now > before) return resolve();
         if (Date.now() - start > 1500) return reject(new Error('等待 apiKeyState 超时'));
+        setTimeout(tick, 10);
+      };
+      tick();
+    });
+  });
+
+  it('selectStrategyTag 有碰撞缓存时 → 共振行带完整标签', function () {
+    this.timeout(4000);
+    apiStub.state.collision = {
+      rows: [{ code: 'sh601127', name: '赛力斯', hits: 4, tags: ['超跌', '趋势', '涨停', '风口'] }],
+      available: 9, total: 9, dataDate: '2026-12-16',
+    };
+    apiStub.state.strategy = {
+      groups: [{ title: '2026-12-15', rows: [
+        { code: 'sh601127', name: '赛力斯', percent: 1.2, note: '' },
+        { code: 'sh600000', name: '浦发银行', percent: 0.3, note: '' },
+      ] }], dataDate: '2026-12-16', updatedAt: new Date().toISOString(),
+    };
+    // 先加载 days=5 碰撞，填充缓存
+    panel.fire({ command: 'selectCollisionDays', days: 5 });
+    return waitCollision((d) => d.days === 5 && !d.unavailable, '填充碰撞缓存').then(() => {
+      const before = allPushed().filter((m) => m.type === 'strategyRows').length;
+      panel.fire({ command: 'selectStrategyTag', label: '净增持', days: 5 });
+      return new Promise((resolve, reject) => {
+        const start = Date.now();
+        const tick = () => {
+          const msgs = allPushed().filter((m) => m.type === 'strategyRows');
+          if (msgs.length > before) {
+            const rows = msgs[msgs.length - 1].data.rows;
+            const resonant = rows.find((r) => r.code === 'sh601127');
+            const solo = rows.find((r) => r.code === 'sh600000');
+            assert.ok(resonant.hits === 4 && resonant.tags.includes('涨停'), '共振行应带碰撞完整标签');
+            assert.strictEqual(solo.hits, 1, '非共振行命中=1');
+            return resolve();
+          }
+          if (Date.now() - start > 1500) return reject(new Error('等待 strategyRows 超时'));
+          setTimeout(tick, 10);
+        };
+        tick();
+      });
+    });
+  });
+
+  it('selectStrategyTag 净增持 → 立即回推全量（不依赖碰撞请求，不卡加载态）', function () {
+    this.timeout(4000);
+    // 碰撞结果设为失败/不可达：验证单策略全量仍能立即回包，不被碰撞请求阻塞
+    apiStub.state.collision = { ok: false, reason: 'no_data' };
+    apiStub.state.strategy = {
+      groups: [
+        { title: '2026-12-15', rows: [
+          { code: 'sh601127', name: '赛力斯', percent: 1.2, note: '' },
+          { code: 'sh600000', name: '浦发银行', percent: 0.3, note: '' },
+        ] },
+      ],
+      dataDate: '2026-12-16',
+      updatedAt: new Date().toISOString(),
+    };
+    // 清掉可能存在的旧碰撞缓存，确保走「无共振信息」路径
+    panel.fire({ command: 'refreshCollision' });
+    const beforeCount = allPushed().filter((m) => m.type === 'strategyRows').length;
+    const beforeCalls = apiStub.calls.length;
+    const startAt = Date.now();
+    panel.fire({ command: 'selectStrategyTag', label: '净增持', days: 5 });
+    return new Promise((resolve, reject) => {
+      const start = Date.now();
+      const tick = () => {
+        const msgs = allPushed().filter((m) => m.type === 'strategyRows');
+        if (msgs.length > beforeCount) {
+          const m = msgs[msgs.length - 1];
+          assert.ok(Date.now() - startAt < 1500, '单策略全量应立即回包，不等碰撞请求');
+          assert.strictEqual(m.data.label, '净增持');
+          assert.strictEqual(m.data.days, 5);
+          assert.strictEqual(m.data.rows.length, 2, '应回推 2 只全量');
+          const solo = m.data.rows.find((r) => r.code === 'sh600000');
+          assert.strictEqual(solo.hits, 1, '无碰撞缓存时命中=1');
+          assert.deepStrictEqual(solo.tags, ['净增持']);
+          assert.ok(apiStub.calls.some((c, i) => i >= beforeCalls && c.name === 'getStrategyLq' && c.tag === 'jzc'),
+            '应以 tag=jzc 调用全量接口');
+          assert.ok(!apiStub.calls.some((c, i) => i >= beforeCalls && c.name === 'getCollision'),
+            '单策略取数不应额外触发碰撞请求');
+          return resolve();
+        }
+        if (Date.now() - start > 2000) return reject(new Error('等待 strategyRows 回推超时'));
         setTimeout(tick, 10);
       };
       tick();

@@ -9,12 +9,13 @@
  */
 const calls = [];
 const configWrites = [];
-const state = { collision: null, enabled: true, apiKey: '' };
+const state = { collision: null, strategy: null, enabled: true, apiKey: '' };
 
 function reset() {
   calls.length = 0;
   configWrites.length = 0;
   state.collision = null;
+  state.strategy = null;
   state.enabled = true;
   state.apiKey = '';
 }
@@ -31,6 +32,13 @@ module.exports = {
     calls.push({ name: 'getCollision', days });
     const value = state.collision;
     if (!value) return Promise.resolve({ ok: false, reason: 'unreachable' });
+    if (value.ok === true || value.ok === false) return Promise.resolve(value);
+    return Promise.resolve({ ok: true, data: value });
+  },
+  getStrategyLq(tag, days) {
+    calls.push({ name: 'getStrategyLq', tag, days });
+    const value = state.strategy;
+    if (!value) return Promise.resolve({ ok: false, reason: 'no_data' });
     if (value.ok === true || value.ok === false) return Promise.resolve(value);
     return Promise.resolve({ ok: true, data: value });
   },
