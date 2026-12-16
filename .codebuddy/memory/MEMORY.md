@@ -2,12 +2,15 @@
 
 > 下方「leek-fund-old」章节是 2026-08-03 及更早的历史记录（远端 `leek-fund-new`、扩展名 `investment-monitor` 等），**当前状态以本节为准**。
 
-## 当前状态（2026-11-12）
+## 当前状态（2026-12-16）
 
-- **本仓库**：`quote-pulse`（行情脉冲 QuotePulse），GitHub `inyuo/quote-pulse`，活跃分支 `dev`；发布者 `inyuo`、版本基线 `1.0.0`。打包必须走 `yarn package` → `quote-pulse-1.0.0-<时间戳>.vsix`（自动清理旧包）；直接 `node scripts/package.js` 会报 `vsce: command not found`。
+- **本仓库**：`quote-pulse`（行情脉冲 QuotePulse），GitHub `inyuo/quote-pulse`；发布者 `inyuo`、版本基线 `1.0.0`。打包必须走 `yarn package` → `quote-pulse-1.0.0-<时间戳>.vsix`（自动清理旧包）；直接 `node scripts/package.js` 会报 `vsce: command not found`。
+- **分支策略（2026-12-16 定）**：仓库**只保留 `main` 与 `dev` 两个分支**，13 个 `dependabot/*` 分支已全部从远程删除并 prune。`dev` = 开发主分支，承载全部最新功能，日常开发都在此进行；`main` = 稳定版分支，不在其上直接开发新功能，仅在发布稳定版时才由 `dev` 合并而来。**是否/何时把 `dev` 合入 `main` 由用户决定，不要擅自合并**。2026-12-16 状态：`origin/dev` 领先 `origin/main` 17 个提交，`dev` 已包含 `main` 全部内容（`main` 提交恒为 `dev` 的祖先）。禁止新建长期特性分支；临时分支用完立即删除（本地+远程）。完整约束见仓库根目录 `AGENTS.md`。
 - **命名空间**：2026-11-12 起命令 id、配置键、菜单/欢迎页/激活事件、模板与文档统一为 `quote-pulse.*`（44 命令 / 30 配置键），与扩展 id 对齐；`src/shared/configMigration.ts` 在激活时一次性迁移旧命名空间用户配置（旧键保留可回滚），命令 id 不保留旧别名，旧键位需重绑。view id `leekFundView.*`、`LeekFundConfig`、`leek-center/` 目录暂留；上游 URL 与历史专名保留。**Why**：用户要求系统内不再出现旧字段。**How to apply**：新增配置键同时加入迁移清单，新增命令一律用 `quote-pulse.` 前缀。
 - **服务端是另一个独立仓库**：Gitee 私有 `https://gitee.com/inyu_admin/invest-monitor.git`（本机 `/Users/jinyu/WorkSpace/invest-monitor`，服务器 `124.71.128.214:/root/.hermes/invest-monitor`）。`qp_service/` 数据服务以 Blueprint 挂进该 Flask 应用，端口 8800（同一个 app 还承载旧投资监控页面与 `/api/*`）；插件通过 `quote-pulse.dataApiBaseUrl` / `dataApiKey` + `/api/v1/*` 只读调用。2026-11-11 起插件**彻底删除扫码登录与本地直连降级**，服务端不可用时需登录数据直接空态。两仓库无 submodule，**改数据服务不要在本工作区找 `qp_service/`**。
-- **量化面板**（2026-11-11 重构）：入口在 `Settings` 分栏「个性定制」之后；4 个 tab `cjl/north/index/collision`，默认 `north`；数据碰撞走服务端 `/api/v1/quant/collision` 预计算快照，插件侧做标签筛选/搜索/排序；失败按 `unconfigured/unauthorized/unreachable/no_data/invalid_response` 分类提示且失败不缓存；`quote-pulse.dataApiBaseUrl` 默认已指向 8800，**API Key 仍需用户手动填**（不入库）；`src/shared/lqData.ts` 与服务端 `qp_service/collide.py` 的标签口径须一致。
+- **量化面板**（2026-11-11 重构，2026-12-16 调整）：入口在 `Settings` 分栏「个性定制」之后；**3 个 tab `cjl`（量价分层）/ `index`（大盘指数，默认）/ `collision`（数据碰撞）**；数据碰撞走服务端 `/api/v1/quant/collision` 预计算快照，插件侧做标签筛选/搜索/排序；失败按 `unconfigured/unauthorized/unreachable/no_data/invalid_response` 分类提示且失败不缓存；`quote-pulse.dataApiBaseUrl` 默认已指向 8800，**API Key 仍需用户手动填**（不入库）；`src/shared/lqData.ts` 与服务端 `qp_service/collide.py` 的标签口径须一致。
+- **北向资金 tab 已移除（2026-12-16，`905e626`）**：交易所 2024-05-13 起停盘中实时披露、2024-08-19 起停每日净额，东财 `kamt.rtmin` 永久返回全 0（实测 241 样本 482 数值全 0），重试无意义 → 删除模板按钮/`drawNorth`、宿主 `fetchNorthFundTrends`、`ljgxData.ts` 的 `EM_KAMT_URL`/`parseNorthFundTrends`，默认 tab 由 `north` 改 `index`。
+- **单策略全量（2026-12-16，`b3340b2`）**：选中单一策略时展示该策略**全量**股票并保留共振标记（新增 `getStrategyLq()` 调 `/api/v1/quant/lq`、`pushStrategy()` 按 code 合并碰撞信息）。**共振信息只读 `collisionCache.get(days)`，绝不发起新碰撞请求**，否则会卡在「全量数据加载中…」；无缓存则退化为命中=1、标签=当前策略。多选策略维持原「碰撞 AND 筛选」口径。
 - **8800 运维**：单 worker 僵死时表现为 TCP 可连但全站 HTTP 空回复；`./run.sh restart` 可恢复（2026-11-12 已验证 health 401 / root 302）。服务器另有绑定 `127.0.0.1:8050` 的 gunicorn 实例，不要混淆。
 - **服务器旧改动保留在 Gitee 分支 `server-local-20261110`**（`7f83000`、`a873d9d`），未合并 master；全量备份 `/root/backup/invest-monitor-worktree-20261110.tar.gz`。master 基线 `718126e`。
 - **密钥/凭据**：服务器 `/etc/qp-data-service.env`（600）存 API Key、Flask secret、Fernet key、应急密码哈希；不进仓库。SSH 到服务器需 `~/.ssh/huaweicloud_key`（`root@124.71.128.214`，主机密钥已加入 known_hosts）；Gitee 凭据在服务器 `credential.helper=store` / 本机钥匙串。
