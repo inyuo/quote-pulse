@@ -26,7 +26,7 @@ export async function getXueQiuToken() {
         'Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/536.11 (KHTML, like Gecko) Chrome/20.0.1132.11 TaoBrowser/3.0 Safari/536.11',
     }
   });
-  const cookiesHeader = response.headers['set-cookie'];
+  const cookiesHeader = response.headers['set-cookie'] || [];
   cookies +=
     cookiesHeader
       .map((h: string) => {
