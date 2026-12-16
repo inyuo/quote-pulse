@@ -830,6 +830,35 @@
           return out;
         }
 
+        /**
+         * 单策略全量行按碰撞结果动态补齐共振信息：
+         * code 命中碰撞行 → 用碰撞行的完整标签/命中数；否则命中=1、标签=当前策略。
+         * 每次渲染实时计算，避免 lq 先于 collision 返回时共振标签与统计丢失。
+         */
+        function mergeStrategyRows(rows, label, collisionRows) {
+          var byCode = {};
+          for (var i = 0; i < collisionRows.length; i++) {
+            var cr = collisionRows[i];
+            if (cr && typeof cr.code === 'string') byCode[cr.code] = cr;
+          }
+          var out = [];
+          for (var j = 0; j < rows.length; j++) {
+            var row = rows[j] || {};
+            var hit = byCode[row.code];
+            var tags = hit && hit.tags && hit.tags.length ? hit.tags.slice() : [label];
+            out.push({
+              code: row.code || '',
+              name: row.name || '',
+              percent: row.percent,
+              note: row.note || '',
+              date: row.date || '',
+              hits: hit ? (Number(hit.hits) || 0) : 1,
+              tags: tags,
+            });
+          }
+          return out;
+        }
+
         /** 标签 chips：条数基于完整结果，0 条置灰；「全部」清空所有标签 */
         function renderCollisionTags(rows) {
           var labels = COLLISION_TAG_META.slice();
@@ -953,15 +982,22 @@
             return;
           }
 
-          var rows = singleMode ? (strategyRows.rows || []) : (collision.rows || []);
+          var collisionRows =
+            collision && !collision.unavailable && Array.isArray(collision.rows)
+              ? collision.rows
+              : [];
+          // 单策略模式：标签按钮计数仍固定按碰撞结果口径（点击「全部」回到的也是该结果集）
+          var rows = singleMode
+            ? mergeStrategyRows(strategyRows.rows || [], selectedTags[0], collisionRows)
+            : collisionRows;
           var available = !singleMode && typeof collision.available === 'number' ? collision.available : 0;
           var total = !singleMode && typeof collision.total === 'number' ? collision.total : 0;
           var daysName = '近' + currentCollisionDays + '天';
           // 单策略模式：数据本身即该策略全量，不再按标签过滤，仅保留关键字搜索
           var shown = filteredRows(rows, singleMode);
 
-          // 标签计数：单策略模式基于该策略全量，多选/无标签基于碰撞结果
-          renderCollisionTags(rows);
+          // 标签计数始终基于碰撞结果，不随单策略全量切换口径
+          renderCollisionTags(collisionRows);
           hint.textContent = singleMode
             ? '「' + selectedTags[0] + '」全量 · 含共振标记（命中≥2）· Esc 返回全部'
             : (selectedTags.length

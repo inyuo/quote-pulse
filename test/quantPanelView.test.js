@@ -349,6 +349,45 @@ describe('量化面板模板 quant.html', () => {
     assert.ok(html.includes('超跌') && html.includes('涨停'), '共振行应保留完整标签');
     assert.ok(page.el('collisionSummary').textContent.includes('全量 3 只（共振 2）'));
     assert.ok(page.el('collisionFilterHint').textContent.includes('全量'));
+    // 单策略模式下标签按钮计数仍按碰撞结果口径：全部 3 / 超跌 2 / 趋势 3
+    const tagBar = page.el('collisionTagBar').innerHTML;
+    assert.ok(tagBar.includes('data-filter-all="1">全部 3'), `标签栏全部计数应固定为碰撞总数：${tagBar}`);
+    assert.ok(tagBar.includes('data-filter-tag="超跌">超跌 2'), '超跌计数应为碰撞口径而非全量 3');
+    assert.ok(tagBar.includes('data-filter-tag="趋势">趋势 3'), '趋势计数应为碰撞口径');
+  });
+
+  it('lq 先于 collision 返回：碰撞消息到达后共振标签与按钮统计自动补齐', () => {
+    const page = loadTemplate('quant.html');
+    page.fire('message', { data: { type: 'init', data: collisionPayload() } });
+    page.el('collisionTagBar').listeners.click[0](attr('data-filter-tag', '超跌'));
+    // 宿主在碰撞缓存为空时合并出来的全量行：全部命中=1、标签仅当前策略
+    page.fire('message', {
+      data: {
+        type: 'strategyRows',
+        data: {
+          label: '超跌',
+          days: 5,
+          rows: [
+            { code: 'sh601127', name: '赛力斯', hits: 1, tags: ['超跌'] },
+            { code: 'sz300750', name: '宁德时代', hits: 1, tags: ['超跌'] },
+            { code: 'sz000001', name: '平安银行', hits: 1, tags: ['超跌'] },
+          ],
+          dataDate: '2026-12-16',
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    });
+    assert.ok(page.el('collisionSummary').textContent.includes('全量 3 只（共振 0）'));
+
+    // 碰撞快照随后到达：重绘时按碰撞结果补齐共振标签与按钮统计
+    page.fire('message', { data: { type: 'collision', data: collisionData() } });
+    const body = page.el('collisionBody').innerHTML;
+    assert.ok(page.el('collisionSummary').textContent.includes('全量 3 只（共振 2）'));
+    assert.ok(body.includes('涨停'), '共振行应补齐完整标签');
+    const tagBar = page.el('collisionTagBar').innerHTML;
+    assert.ok(tagBar.includes('data-filter-all="1">全部 3'));
+    assert.ok(tagBar.includes('data-filter-tag="超跌">超跌 2'));
+    assert.ok(tagBar.includes('data-filter-tag="趋势">趋势 3'));
   });
 
   it('strategyRows 竞态保护：标签/窗口不匹配时忽略', () => {
